@@ -25,6 +25,18 @@ final class NotchEdgeWaveController: NSObject {
     private var originFraction = CGPoint(x: 0.5, y: 0.02)
     private var waveColor = SIMD4<Float>(0.4, 0.85, 1.0, 1.0)
 
+    var visibleWindowID: CGWindowID? {
+        guard let window, window.isVisible, window.windowNumber > 0 else { return nil }
+        return CGWindowID(window.windowNumber)
+    }
+
+    func syncCaptureVisibility() {
+        let sharing: NSWindow.SharingType = NotchSupport.showsInCaptures() ? .readOnly : .none
+        if window?.sharingType != sharing {
+            window?.sharingType = sharing
+        }
+    }
+
     func trigger(palette: NotchHaloPalette, on screen: NSScreen, geometry: NotchGeometry,
                  closedSize: CGSize, inward: Bool = false, lightSurface: Bool = false) {
         guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
@@ -32,6 +44,7 @@ final class NotchEdgeWaveController: NSObject {
 
         let targetFrame = screen.frame
         let win = ensureWindow(frame: targetFrame)
+        syncCaptureVisibility()
         win.setFrame(targetFrame, display: false)
         if let metalView {
             metalView.frame = CGRect(origin: .zero, size: targetFrame.size)
@@ -108,6 +121,7 @@ final class NotchEdgeWaveController: NSObject {
         win.hasShadow = false
         win.isOpaque = false
         win.backgroundColor = .clear
+        win.sharingType = NotchSupport.showsInCaptures() ? .readOnly : .none
         win.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
         let view = NotchEdgeWaveMetalView(frame: CGRect(origin: .zero, size: frame.size))
         view.metalLayer?.device = device

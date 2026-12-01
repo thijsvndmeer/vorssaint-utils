@@ -10,10 +10,11 @@ struct AntigravityReader: AgentHarnessReader {
     var provider: AgentProvider { .antigravity }
 
     func parse(_ line: Data, state: inout AgentLogState, now: Date) -> [AgentLogEntry] {
-        guard let obj = AgentLogObject(line), let type = obj.string("type") else { return [] }
-        let date = AgentLogParser.timestamp(obj.value("created_at")) ?? now
+        guard let obj = AgentLogObject(line),
+              let type = obj.string("type"),
+              let date = AgentLogParser.timestamp(obj.value("created_at")) else { return [] }
         let status = obj.string("status") ?? ""
-        let stepIndex = AgentLogParser.int(obj.value("step_index"))
+        let stepIndex = obj.unsignedInteger("step_index")
 
         switch type {
         case "USER_INPUT":
@@ -29,24 +30,9 @@ struct AntigravityReader: AgentHarnessReader {
                 state.model = AgentLogParser.native(rawModel)
             }
             var entries: [AgentLogEntry] = []
-            let tokens = Self.tokens(from: obj)
-            if tokens.total > 0 {
-                let model = state.model
-                let billable = AgentBillable(tokens: tokens)
-                let priced = AgentPricing.cost(billable, model: model)
-                let sessionKey = state.session.isEmpty ? "session" : state.session
-                let record = AgentUsageRecord(
-                    provider: .antigravity,
-                    date: date,
-                    model: model,
-                    project: state.project,
-                    session: state.session,
-                    requests: 1,
-                    tokens: tokens,
-                    cost: priced.cost,
-                    savings: priced.savings
-                )
-                entries.append(.usage(key: "ag:\(sessionKey):\(stepIndex)", record: record, billable: billable))
+            if let entry = Self.usageEntry(obj: obj, stepIndex: stepIndex, date: date,
+                                           checkpoint: false, state: &state) {
+                entries.append(entry)
             }
             if !state.turnOpen && status != "DONE" && status != "ERROR" {
                 state.turnOpen = true
@@ -73,23 +59,9 @@ struct AntigravityReader: AgentHarnessReader {
 
         case "CHECKPOINT":
             var entries: [AgentLogEntry] = []
-            let tokens = Self.tokens(from: obj)
-            if tokens.total > 0 {
-                let billable = AgentBillable(tokens: tokens)
-                let priced = AgentPricing.cost(billable, model: state.model)
-                let sessionKey = state.session.isEmpty ? "session" : state.session
-                let record = AgentUsageRecord(
-                    provider: .antigravity,
-                    date: date,
-                    model: state.model,
-                    project: state.project,
-                    session: state.session,
-                    requests: 0,
-                    tokens: tokens,
-                    cost: priced.cost,
-                    savings: priced.savings
-                )
-                entries.append(.usage(key: "ag:\(sessionKey):cp:\(stepIndex)", record: record, billable: billable))
+            if let entry = Self.usageEntry(obj: obj, stepIndex: stepIndex, date: date,
+                                           checkpoint: true, state: &state) {
+                entries.append(entry)
             }
             if state.turnOpen {
                 entries.append(.turnActive(date))
@@ -109,6 +81,37 @@ struct AntigravityReader: AgentHarnessReader {
         default:
             return []
         }
+    }
+
+    private static func usageEntry(obj: AgentLogObject, stepIndex: Int?, date: Date,
+                                   checkpoint: Bool, state: inout AgentLogState) -> AgentLogEntry? {
+        let tokens = Self.tokens(from: obj)
+        guard tokens.total > 0 else { return nil }
+        let model = state.model
+        let billable = AgentBillable(tokens: tokens)
+        let priced = AgentPricing.cost(billable, model: model)
+        let sessionKey = state.session.isEmpty ? "session" : state.session
+        let prefix = checkpoint ? "cp:" : ""
+        let key: String
+        if let stepIndex {
+            key = "ag:\(sessionKey):\(prefix)\(stepIndex)"
+        } else {
+            state.antigravityFallbackStep += 1
+            let millis = Int64((date.timeIntervalSince1970 * 1000).rounded())
+            key = "ag:\(sessionKey):\(prefix)u:\(millis):\(state.antigravityFallbackStep)"
+        }
+        let record = AgentUsageRecord(
+            provider: .antigravity,
+            date: date,
+            model: model,
+            project: state.project,
+            session: state.session,
+            requests: checkpoint ? 0 : 1,
+            tokens: tokens,
+            cost: priced.cost,
+            savings: priced.savings
+        )
+        return .usage(key: key, record: record, billable: billable)
     }
 
     private static func tokens(from obj: AgentLogObject) -> AgentTokens {

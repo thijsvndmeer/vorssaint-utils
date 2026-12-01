@@ -209,6 +209,10 @@ enum NotchLightsTests {
         let reduced = spring.sample(at: 10.01, reduceMotion: true)
         suite.expect(reduced.value == 0.20 && reduced.velocity == 0 && reduced.energy == 0,
                      "Reduce Motion snaps level immediately without spring energy")
+        suite.expect(!spring.isSettled(at: 10.07)
+                        && spring.isSettled(at: 10.70)
+                        && spring.isSettled(at: 10.07, reduceMotion: true),
+                     "fluid level spring reports settled state accurately for frame-pausing")
     }
 
     private static func brightnessChangeDetector(_ suite: TestSuite) {
@@ -255,11 +259,15 @@ enum NotchLightsTests {
     }
 
     private static func pasteDetector(_ suite: TestSuite) {
-        suite.expect(NotchPasteDetector.isPasteKey(keyCode: 9, charactersIgnoringModifiers: "v", command: true, control: false)
-                        && !NotchPasteDetector.isPasteKey(keyCode: 9, charactersIgnoringModifiers: "v", command: false, control: false)
-                        && !NotchPasteDetector.isPasteKey(keyCode: 9, charactersIgnoringModifiers: "v", command: true, control: true)
-                        && !NotchPasteDetector.isPasteKey(keyCode: 8, charactersIgnoringModifiers: "c", command: true, control: false),
-                     "paste key detection matches Command-V without Control")
+        suite.expect(NotchPasteDetector.isPasteKey(characters: "v", command: true, control: false)
+                        && NotchPasteDetector.isPasteKey(characters: "V", command: true, option: true, shift: true, control: false)
+                        && !NotchPasteDetector.isPasteKey(characters: ".", command: true, control: false)
+                        && !NotchPasteDetector.isPasteKey(characters: "v", command: true, option: true, shift: false, control: false)
+                        && !NotchPasteDetector.isPasteKey(characters: "v", command: true, option: false, shift: true, control: false)
+                        && !NotchPasteDetector.isPasteKey(characters: "v", command: false, control: false)
+                        && !NotchPasteDetector.isPasteKey(characters: "v", command: true, control: true)
+                        && !NotchPasteDetector.isPasteKey(characters: "c", command: true, control: false),
+                     "paste key detection matches layout-aware Cmd+V and Cmd+Opt+Shift+V while ignoring Cmd+Opt+V, Cmd+Shift+V, and Ctrl combos")
 
         var detector = NotchPasteDetector()
         suite.expect(detector.recordPaste(at: 10.0)
@@ -440,5 +448,68 @@ enum NotchLightsTests {
         suite.expect(rAgent.opacity == 1.0 && rAgent.palette == agentP && rAgent.armSpan == 1.0
                         && rBright.opacity == 1.0 && abs(rBright.fillExtent - 0.62) < 0.0001 && rBright.armSpan == 0.0 && rBright.palette == .sunlight,
                      "Reduce Motion snaps contour transitions including armSpan immediately")
+        var transitionState = NotchContourLineState()
+        transitionState.update(owner: .agent, palette: NotchLevelPrismPalette(halo: .running),
+                               fullWidth: true, liveLevel: 0, at: 10.0, reduceMotion: false)
+        suite.expect(transitionState.isTransitioning(at: 10.05, reduceMotion: false)
+                        && !transitionState.isTransitioning(at: 10.25, reduceMotion: false)
+                        && !transitionState.isTransitioning(at: 10.05, reduceMotion: true),
+                     "contour transition state clears once settled or under Reduce Motion")
+
+        overlayAndFramePolicy(suite)
+    }
+
+    private static func overlayAndFramePolicy(_ suite: TestSuite) {
+        let suiteName = "com.vorssaint.tests.lights-policy.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { UserDefaults.standard.removePersistentDomain(forName: suiteName) }
+
+        suite.expect(NotchLightsSupport.shouldObserveBrightness(in: defaults)
+                        && NotchLightsSupport.allowsEdgeWave(fullscreenHidden: false, in: defaults),
+                     "brightness observation and edge wave are enabled by default when not fullscreen hidden")
+        suite.expect(!NotchLightsSupport.allowsEdgeWave(fullscreenHidden: true, in: defaults),
+                     "fullscreen-hidden state blocks edge wave even when enabled")
+
+        defaults.set(false, forKey: DefaultsKey.notchLightsLevelBars)
+        suite.expect(!NotchLightsSupport.shouldObserveBrightness(in: defaults),
+                     "disabling level bars stops brightness observation")
+        defaults.set(true, forKey: DefaultsKey.notchLightsLevelBars)
+        defaults.set(false, forKey: DefaultsKey.notchLightsEnabled)
+        suite.expect(!NotchLightsSupport.shouldObserveBrightness(in: defaults)
+                        && !NotchLightsSupport.allowsEdgeWave(fullscreenHidden: false, in: defaults),
+                     "disabling lights stops brightness observation and edge waves")
+
+        suite.expect(NotchLightsSupport.shouldShowOverlay(
+            forceVisible: false, islandVisible: true, fullscreenHidden: false, lightsEnabled: true, modelVisible: true)
+                        && NotchLightsSupport.shouldShowOverlay(
+                            forceVisible: true, islandVisible: false, fullscreenHidden: true, lightsEnabled: true, modelVisible: true)
+                        && !NotchLightsSupport.shouldShowOverlay(
+                            forceVisible: false, islandVisible: true, fullscreenHidden: false, lightsEnabled: false, modelVisible: true)
+                        && !NotchLightsSupport.shouldShowOverlay(
+                            forceVisible: false, islandVisible: true, fullscreenHidden: false, lightsEnabled: true, modelVisible: false)
+                        && !NotchLightsSupport.shouldShowOverlay(
+                            forceVisible: false, islandVisible: false, fullscreenHidden: false, lightsEnabled: true, modelVisible: true)
+                        && !NotchLightsSupport.shouldShowOverlay(
+                            forceVisible: false, islandVisible: true, fullscreenHidden: true, lightsEnabled: true, modelVisible: true),
+                     "overlay visibility gates lazy panel display strictly")
+
+        suite.expect(!NotchLightsSupport.needsContinuousFrames(
+            isVisible: false, contourTransitioning: true, springSettled: false, hasTransientAnimation: true, motion: .ondulation, reduceMotion: false),
+                     "invisible halo never requests continuous frames")
+        suite.expect(!NotchLightsSupport.needsContinuousFrames(
+            isVisible: true, contourTransitioning: true, springSettled: false, hasTransientAnimation: true, motion: .ondulation, reduceMotion: true),
+                     "Reduce Motion keeps TimelineView paused at 0fps")
+        suite.expect(!NotchLightsSupport.needsContinuousFrames(
+            isVisible: true, contourTransitioning: false, springSettled: true, hasTransientAnimation: false, motion: .none, reduceMotion: false),
+                     "settled Steady mode pauses TimelineView to 0fps")
+        suite.expect(NotchLightsSupport.needsContinuousFrames(
+            isVisible: true, contourTransitioning: true, springSettled: true, hasTransientAnimation: false, motion: .none, reduceMotion: false)
+                        && NotchLightsSupport.needsContinuousFrames(
+                            isVisible: true, contourTransitioning: false, springSettled: false, hasTransientAnimation: false, motion: .none, reduceMotion: false)
+                        && NotchLightsSupport.needsContinuousFrames(
+                            isVisible: true, contourTransitioning: false, springSettled: true, hasTransientAnimation: true, motion: .none, reduceMotion: false)
+                        && NotchLightsSupport.needsContinuousFrames(
+                            isVisible: true, contourTransitioning: false, springSettled: true, hasTransientAnimation: false, motion: .ondulation, reduceMotion: false),
+                     "Steady mode runs frames only during active transitions, and animated motion keeps running")
     }
 }

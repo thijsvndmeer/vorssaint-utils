@@ -4322,6 +4322,22 @@ enum ScreenshotFeatureTests {
             protectedWindowIDs: islandWindows.union([overlay]),
             islandWindowIDs: shown(preference: true, tool: false)) == ownWindows,
                      "a caller that protects the island keeps it out even when it shows in captures")
+
+        let halo: CGWindowID = 22, wave: CGWindowID = 23
+        let aux: Set<CGWindowID> = [halo, wave]
+        let allIslandWindows: Set<CGWindowID> = [island, copy, halo, wave]
+        suite.expect(ScreenshotCapturePolicy.islandCaptureWindowIDs(
+            islandWindowIDs: allIslandWindows, mainWindowID: island, mainAuxiliaryWindowIDs: aux,
+            showsInCaptures: true, showsCaptureTool: false) == allIslandWindows,
+                     "main halo and edge-wave overlays stay in captures when the island shows in captures")
+        suite.expect(ScreenshotCapturePolicy.islandCaptureWindowIDs(
+            islandWindowIDs: allIslandWindows, mainWindowID: island, mainAuxiliaryWindowIDs: aux,
+            showsInCaptures: true, showsCaptureTool: true) == [copy],
+                     "capturing with the island tool excludes main halo and edge-wave overlays alongside the main island")
+        suite.expect(ScreenshotCapturePolicy.islandCaptureWindowIDs(
+            islandWindowIDs: allIslandWindows, mainWindowID: island, mainAuxiliaryWindowIDs: aux,
+            showsInCaptures: false, showsCaptureTool: false).isEmpty,
+                     "main halo and edge-wave overlays stay excluded when showsInCaptures is false")
     }
 }
 

@@ -55,6 +55,7 @@ final class NotchHaloViewModel: ObservableObject {
 
     @Published var isVisible: Bool = false
     @Published var isAnimating: Bool = false
+    @Published var renderRevision: UInt64 = 0
 
     var barEntryStart: Date = .distantPast
     var barEntryFast: Bool = false
@@ -78,6 +79,41 @@ final class NotchHaloViewModel: ObservableObject {
         case .agent: return fullWidthAgents
         case .music: return fullWidthMusic
         case .resting: return fullWidthResting
+        }
+    }
+
+    func bumpRenderRevision() {
+        renderRevision &+= 1
+    }
+
+    func needsContinuousFrames(at now: Date = Date(),
+                               reduceMotion: Bool = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion) -> Bool {
+        let t = now.timeIntervalSinceReferenceDate
+        let entryDuration = entryMode.duration(fast: barEntryFast)
+        let entryRunning = entryDuration > 0 && now.timeIntervalSince(barEntryStart) < entryDuration
+        let transitionDuration = transitionEffect.duration(fast: barTransitionFast)
+        let transitionRunning = transitionEffect != .off
+            && transitionDuration > 0
+            && now.timeIntervalSince(barTransitionStart) < transitionDuration
+        let mutePulseRunning = levelKind == .volume && levelMuted && now.timeIntervalSince(levelUpdatedAt) < 0.48
+        return NotchLightsSupport.needsContinuousFrames(
+            isVisible: isVisible,
+            contourTransitioning: contourState.isTransitioning(at: t, reduceMotion: reduceMotion),
+            springSettled: levelSpring.isSettled(at: t, reduceMotion: reduceMotion),
+            hasTransientAnimation: entryRunning || transitionRunning || mutePulseRunning,
+            motion: motion,
+            reduceMotion: reduceMotion
+        )
+    }
+
+    func pauseIfSettled(at now: Date = Date()) {
+        guard isVisible else {
+            if isAnimating { isAnimating = false }
+            return
+        }
+        let shouldAnimate = needsContinuousFrames(at: now)
+        if isAnimating != shouldAnimate {
+            isAnimating = shouldAnimate
         }
     }
 
@@ -139,10 +175,10 @@ final class NotchHaloViewModel: ObservableObject {
             break
         }
         let activeSample = contourState.sample(at: t, liveLevel: liveLevel, reduceMotion: reduceMotion)
-        if owner != nil || activeSample.isActive {
-            isVisible = true
-            isAnimating = true
-        }
+        let active = owner != nil || activeSample.isActive
+        isVisible = active
+        isAnimating = active && needsContinuousFrames(at: now, reduceMotion: reduceMotion)
+        bumpRenderRevision()
     }
 
     func triggerClipboard(isPaste: Bool, palette: NotchHaloPalette, holdDuration: TimeInterval = 0.38) {
@@ -158,7 +194,8 @@ final class NotchHaloViewModel: ObservableObject {
             barTransitionPalette = NotchLevelPrismPalette(halo: palette)
         }
         isVisible = true
-        isAnimating = true
+        isAnimating = needsContinuousFrames(at: now)
+        bumpRenderRevision()
     }
 
     func expireClipboard(at now: Date = Date()) {
@@ -177,7 +214,8 @@ final class NotchHaloViewModel: ObservableObject {
         barEntryStart = now
         barEntryFast = false
         isVisible = true
-        isAnimating = true
+        isAnimating = needsContinuousFrames(at: now)
+        bumpRenderRevision()
     }
 
     func triggerPreviewTransitionDemo(palette: NotchHaloPalette, holdDuration: TimeInterval = 2.0) {
@@ -192,7 +230,8 @@ final class NotchHaloViewModel: ObservableObject {
             barTransitionPalette = NotchLevelPrismPalette(halo: palette)
         }
         isVisible = true
-        isAnimating = true
+        isAnimating = needsContinuousFrames(at: now)
+        bumpRenderRevision()
     }
 
     func expirePreview(at now: Date = Date()) {
@@ -209,7 +248,8 @@ final class NotchHaloViewModel: ObservableObject {
         noticeHoldUntil = now.addingTimeInterval(holdDuration)
         refreshContourTarget(at: now)
         isVisible = true
-        isAnimating = true
+        isAnimating = needsContinuousFrames(at: now)
+        bumpRenderRevision()
     }
 
     func expireNotice(at now: Date = Date()) {
@@ -232,7 +272,8 @@ final class NotchHaloViewModel: ObservableObject {
         levelHoldUntil = now.addingTimeInterval(holdDuration)
         refreshContourTarget(at: now)
         isVisible = true
-        isAnimating = true
+        isAnimating = needsContinuousFrames(at: now)
+        bumpRenderRevision()
     }
 
     func expireLevelHUD(at now: Date = Date()) {
@@ -248,7 +289,8 @@ final class NotchHaloViewModel: ObservableObject {
         agentAlertHoldUntil = now.addingTimeInterval(holdDuration)
         refreshContourTarget(at: now)
         isVisible = true
-        isAnimating = true
+        isAnimating = needsContinuousFrames(at: now)
+        bumpRenderRevision()
     }
 
     func expireAgentAlert(at now: Date = Date()) {
@@ -314,6 +356,7 @@ final class NotchHaloViewModel: ObservableObject {
         contourState.reset()
         isVisible = false
         isAnimating = false
+        bumpRenderRevision()
     }
 }
 
@@ -330,10 +373,27 @@ struct NotchHaloView: View {
     }
 
     var body: some View {
+        let keepAnimating = model.isAnimating
         Group {
             if model.isVisible {
-                TimelineView(.animation(minimumInterval: needsHighCadence ? (1.0 / 120.0) : (1.0 / 60.0), paused: !model.isAnimating)) { context in
-                    frame(at: context.date)
+                TimelineView(.animation(minimumInterval: needsHighCadence ? (1.0 / 120.0) : (1.0 / 60.0), paused: !keepAnimating)) { context in
+                    let _ = model.renderRevision
+                    let renderDate = keepAnimating ? context.date : Date()
+                    frame(at: renderDate)
+                        .onChange(of: keepAnimating ? context.date : .distantPast, initial: false) { _, sampleDate in
+                            if keepAnimating, !model.needsContinuousFrames(at: sampleDate) {
+                                DispatchQueue.main.async {
+                                    model.pauseIfSettled(at: sampleDate)
+                                }
+                            }
+                        }
+                }
+            }
+        }
+        .onChange(of: keepAnimating, initial: true) { _, animating in
+            if animating, !model.needsContinuousFrames(at: Date()) {
+                DispatchQueue.main.async {
+                    model.pauseIfSettled(at: Date())
                 }
             }
         }

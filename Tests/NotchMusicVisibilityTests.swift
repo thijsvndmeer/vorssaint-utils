@@ -523,5 +523,15 @@ enum NotchMusicVisibilityTests {
         bar.modules = [.camera]
         bar.syncVisibleConsumers()
         suite.expect(!reader.running, "the bar covering a page keeps that page's readers stopped")
+
+        // Opening the compact activity picker takes priority over an active modifier strip.
+        let picker = Service()
+        picker.geometry = NotchGeometry(screen: CGRect(x: 0, y: 0, width: 1440, height: 900), safeAreaTop: 32, cameraWidth: 180)
+        picker.modifierIndicator = .capsLock
+        suite.expect(picker.surfaceSize == picker.geometry.noticeSize(wings: NotchModifierIndicator.capsLock.wings),
+                     "active modifier indicator sizes closed notch wings when picker is closed")
+        picker.showsCompactActivityPicker = true
+        suite.expect(picker.surfaceSize == picker.compactActivityPickerLayout.size,
+                     "compact activity picker size takes priority over an active modifier indicator")
     }
 }

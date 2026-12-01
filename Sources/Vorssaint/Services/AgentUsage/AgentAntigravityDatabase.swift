@@ -49,10 +49,13 @@ enum AgentAntigravityDatabase {
 
     static func projectName(for conversationID: String, databasePath dbPath: String) -> String? {
         guard !conversationID.isEmpty, let currentModified = modified(dbPath) else { return nil }
-        if let cached = lock.withLock({ cache[dbPath] }), cached.modified == currentModified {
+        let cached = lock.withLock { cache[dbPath] }
+        if let cached, cached.modified == currentModified {
             return cached.projects[conversationID]
         }
-        guard let loaded = loadProjects(at: dbPath) else { return nil }
+        guard let loaded = loadProjects(at: dbPath) else {
+            return cached?.projects[conversationID]
+        }
         lock.withLock {
             cache[dbPath] = Snapshot(modified: currentModified, projects: loaded)
         }
@@ -92,16 +95,22 @@ enum AgentAntigravityDatabase {
         defer { sqlite3_finalize(stmt) }
 
         var projects: [String: String] = [:]
-        while sqlite3_step(stmt) == SQLITE_ROW {
-            guard let idC = sqlite3_column_text(stmt, 0),
-                  let urisC = sqlite3_column_text(stmt, 1) else { continue }
-            let conversationID = String(cString: idC)
-            let urisRaw = String(cString: urisC)
-            if let project = projectName(fromWorkspaceURIsJSON: urisRaw), !project.isEmpty {
-                projects[conversationID] = project
+        while true {
+            let status = sqlite3_step(stmt)
+            if status == SQLITE_ROW {
+                guard let idC = sqlite3_column_text(stmt, 0),
+                      let urisC = sqlite3_column_text(stmt, 1) else { continue }
+                let conversationID = String(cString: idC)
+                let urisRaw = String(cString: urisC)
+                if let project = projectName(fromWorkspaceURIsJSON: urisRaw), !project.isEmpty {
+                    projects[conversationID] = project
+                }
+            } else if status == SQLITE_DONE {
+                return projects
+            } else {
+                return nil
             }
         }
-        return projects
     }
 
     static func projectName(fromWorkspaceURIsJSON json: String) -> String? {

@@ -444,6 +444,32 @@ enum NotchLightsSupport {
         isEnabled(in: defaults) && (restingOutline(in: defaults) || defaults.bool(forKey: DefaultsKey.notchOutlineEnabled))
     }
 
+    static func shouldObserveBrightness(in defaults: UserDefaults = .standard) -> Bool {
+        isEnabled(in: defaults) && tracksLevelBars(in: defaults)
+    }
+
+    static func allowsEdgeWave(fullscreenHidden: Bool, in defaults: UserDefaults = .standard) -> Bool {
+        !fullscreenHidden && isEnabled(in: defaults) && edgeWaveEnabled(in: defaults)
+    }
+
+    static func shouldShowOverlay(forceVisible: Bool, islandVisible: Bool, fullscreenHidden: Bool,
+                                  lightsEnabled: Bool, modelVisible: Bool) -> Bool {
+        (forceVisible || (islandVisible && !fullscreenHidden)) && lightsEnabled && modelVisible
+    }
+
+    static func needsContinuousFrames(isVisible: Bool,
+                                      contourTransitioning: Bool,
+                                      springSettled: Bool,
+                                      hasTransientAnimation: Bool,
+                                      motion: NotchHaloMotion,
+                                      reduceMotion: Bool) -> Bool {
+        guard isVisible, !reduceMotion else { return false }
+        if contourTransitioning || !springSettled || hasTransientAnimation {
+            return true
+        }
+        return motion != .none
+    }
+
     static func fullWidthLevelBars(in defaults: UserDefaults = .standard) -> Bool {
         defaults.object(forKey: DefaultsKey.notchLightsFullWidthLevelBars) as? Bool ?? true
     }
@@ -773,6 +799,16 @@ struct NotchFluidLevelSpring: Equatable {
         targetValue = clamped
         startTime = time
     }
+
+    func isSettled(at time: TimeInterval, reduceMotion: Bool = false) -> Bool {
+        if reduceMotion { return true }
+        let dt = max(0, time - startTime)
+        if dt >= 0.55 { return true }
+        let sampled = sample(at: time)
+        return abs(sampled.value - targetValue) < 0.001
+            && abs(sampled.velocity) < 0.005
+            && sampled.energy < 0.004
+    }
 }
 
 /// Filters ambient auto-brightness drift while catching hardware brightness keys,
@@ -938,9 +974,13 @@ struct NotchPasteDetector: Equatable {
     static let debounceInterval: TimeInterval = 0.25
     private(set) var lastReportedAt: TimeInterval = -.infinity
 
-    static func isPasteKey(keyCode: UInt16, charactersIgnoringModifiers: String?, command: Bool, control: Bool) -> Bool {
-        guard command, !control else { return false }
-        return keyCode == 9 || charactersIgnoringModifiers?.lowercased() == "v"
+    static func isPasteKey(characters: String?,
+                           command: Bool,
+                           option: Bool = false,
+                           shift: Bool = false,
+                           control: Bool) -> Bool {
+        guard command, !control, option == shift else { return false }
+        return characters?.lowercased() == "v"
     }
 
     mutating func recordPaste(at now: TimeInterval) -> Bool {
@@ -1196,6 +1236,11 @@ struct NotchContourLineState: Equatable {
 
     func usesFullWidth(at now: TimeInterval) -> Bool {
         targetArmSpan > 0.001 || (startArmSpan > 0.001 && now < transitionStart + transitionDuration)
+    }
+
+    func isTransitioning(at now: TimeInterval, reduceMotion: Bool = false) -> Bool {
+        guard !reduceMotion, transitionDuration > 0 else { return false }
+        return now < transitionStart + transitionDuration
     }
 
     func sample(at now: TimeInterval, liveLevel: Double, reduceMotion: Bool = false) -> NotchContourLineSample {

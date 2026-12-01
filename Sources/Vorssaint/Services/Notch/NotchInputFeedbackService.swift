@@ -20,6 +20,8 @@ final class NotchInputFeedbackService: ObservableObject {
 
     private var running = false
     private var screensAsleep = false
+    private var brightnessMonitoringEnabled = false
+    private var keyboardLightMonitoringEnabled = false
     private var globalMonitor: Any?
     private var localMonitor: Any?
     private var pasteNotificationObserver: NSObjectProtocol?
@@ -36,8 +38,27 @@ final class NotchInputFeedbackService: ObservableObject {
     private init() {}
 
     func syncWithPreferences() {
-        if NotchSupport.isEnabled() {
-            start()
+        let enabled = NotchSupport.isEnabled()
+        let observeBrightness = enabled && (NotchLightsSupport.shouldObserveBrightness() || NotchSupport.routes(.brightness))
+        let observeKeyboardLight = enabled && (NotchLightsSupport.shouldObserveBrightness() || NotchSupport.routes(.keyboardLight))
+        brightnessMonitoringEnabled = observeBrightness
+        keyboardLightMonitoringEnabled = observeKeyboardLight
+
+        if enabled {
+            if running {
+                if observeBrightness {
+                    let now = ProcessInfo.processInfo.systemUptime
+                    if let initialBrightness = readSystemBrightness() {
+                        _ = brightnessDetector.observe(level: initialBrightness, at: now)
+                    }
+                    lastBrightnessPollAt = now
+                } else {
+                    cancelBrightnessBursts()
+                    brightnessDetector = NotchBrightnessChangeDetector()
+                }
+            } else {
+                start()
+            }
         } else {
             stop()
         }
@@ -47,9 +68,13 @@ final class NotchInputFeedbackService: ObservableObject {
         guard !running else { return }
         running = true
         screensAsleep = false
+        brightnessMonitoringEnabled = NotchSupport.isEnabled()
+            && (NotchLightsSupport.shouldObserveBrightness() || NotchSupport.routes(.brightness))
+        keyboardLightMonitoringEnabled = NotchSupport.isEnabled()
+            && (NotchLightsSupport.shouldObserveBrightness() || NotchSupport.routes(.keyboardLight))
 
         let now = ProcessInfo.processInfo.systemUptime
-        if let initialBrightness = readSystemBrightness() {
+        if brightnessMonitoringEnabled, let initialBrightness = readSystemBrightness() {
             _ = brightnessDetector.observe(level: initialBrightness, at: now)
         }
         lastBrightnessPollAt = now
@@ -75,33 +100,41 @@ final class NotchInputFeedbackService: ObservableObject {
         let workspace = NSWorkspace.shared.notificationCenter
         workspaceObservers = [
             workspace.addObserver(forName: NSWorkspace.screensDidSleepNotification, object: nil, queue: .main) { [weak self] _ in
-                self?.screensAsleep = true
+                guard let self else { return }
+                self.screensAsleep = true
+                self.stopPollTimer()
+                self.shiftHoldWork?.cancel()
+                self.shiftHoldWork = nil
+                self.cancelBrightnessBursts()
             },
             workspace.addObserver(forName: NSWorkspace.screensDidWakeNotification, object: nil, queue: .main) { [weak self] _ in
                 guard let self else { return }
                 self.screensAsleep = false
-                if let level = self.readSystemBrightness() {
-                    self.brightnessDetector.noteHandled(level: level, at: ProcessInfo.processInfo.systemUptime)
+                let wakeTime = ProcessInfo.processInfo.systemUptime
+                self.pollModifierFlags(at: wakeTime)
+                if self.brightnessMonitoringEnabled, let level = self.readSystemBrightness() {
+                    self.brightnessDetector.noteHandled(level: level, at: wakeTime)
+                }
+                self.lastBrightnessPollAt = wakeTime
+                if self.running {
+                    self.startPollTimer()
                 }
             }
         ]
 
-        let timer = Timer(timeInterval: 0.15, repeats: true) { [weak self] _ in
-            self?.timerTick()
-        }
-        timer.tolerance = 0.04
-        RunLoop.main.add(timer, forMode: .common)
-        pollTimer = timer
+        startPollTimer()
     }
 
     func stop() {
         guard running else { return }
         running = false
-        pollTimer?.invalidate()
-        pollTimer = nil
+        stopPollTimer()
         shiftHoldWork?.cancel()
         shiftHoldWork = nil
         cancelBrightnessBursts()
+        brightnessMonitoringEnabled = false
+        keyboardLightMonitoringEnabled = false
+        brightnessDetector = NotchBrightnessChangeDetector()
         if let globalMonitor { NSEvent.removeMonitor(globalMonitor) }
         globalMonitor = nil
         if let localMonitor { NSEvent.removeMonitor(localMonitor) }
@@ -141,23 +174,27 @@ final class NotchInputFeedbackService: ObservableObject {
         case .keyDown:
             if !event.isARepeat,
                NotchPasteDetector.isPasteKey(
-                   keyCode: event.keyCode,
-                   charactersIgnoringModifiers: event.charactersIgnoringModifiers,
+                   characters: event.characters(byApplyingModifiers: []) ?? event.charactersIgnoringModifiers,
                    command: event.modifierFlags.contains(.command),
+                   option: event.modifierFlags.contains(.option),
+                   shift: event.modifierFlags.contains(.shift),
                    control: event.modifierFlags.contains(.control)
                ) {
                 triggerPaste()
-            } else if BrightnessSupport.isBrightnessKeyCode(Int(event.keyCode)),
+            } else if brightnessMonitoringEnabled,
+                      BrightnessSupport.isBrightnessKeyCode(Int(event.keyCode)),
                       event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty {
                 noteBrightnessKeyPressed()
             }
         case .systemDefined:
-            if let press = BrightnessSupport.brightnessKeyEvent(subtype: Int(event.subtype.rawValue), data1: event.data1),
+            if brightnessMonitoringEnabled,
+               let press = BrightnessSupport.brightnessKeyEvent(subtype: Int(event.subtype.rawValue), data1: event.data1),
                press.isKeyDown {
                 noteBrightnessKeyPressed()
-            } else if BrightnessSupport.isKeyboardLightPress(subtype: Int(event.subtype.rawValue), data1: event.data1) {
+            } else if keyboardLightMonitoringEnabled,
+                      BrightnessSupport.isKeyboardLightPress(subtype: Int(event.subtype.rawValue), data1: event.data1) {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self] in
-                    guard let self, self.running else { return }
+                    guard let self, self.running, self.keyboardLightMonitoringEnabled else { return }
                     self.keyboardLightKeyPressed.send()
                 }
             }
@@ -166,11 +203,26 @@ final class NotchInputFeedbackService: ObservableObject {
         }
     }
 
+    private func startPollTimer() {
+        stopPollTimer()
+        let timer = Timer(timeInterval: 0.15, repeats: true) { [weak self] _ in
+            self?.timerTick()
+        }
+        timer.tolerance = 0.04
+        RunLoop.main.add(timer, forMode: .common)
+        pollTimer = timer
+    }
+
+    private func stopPollTimer() {
+        pollTimer?.invalidate()
+        pollTimer = nil
+    }
+
     private func timerTick() {
         guard running, !screensAsleep else { return }
         let now = ProcessInfo.processInfo.systemUptime
         pollModifierFlags(at: now)
-        if now - lastBrightnessPollAt >= 0.24 {
+        if brightnessMonitoringEnabled, now - lastBrightnessPollAt >= 0.24 {
             lastBrightnessPollAt = now
             sampleSystemBrightness(forceBoundaryOnKey: false)
         }
@@ -225,7 +277,7 @@ final class NotchInputFeedbackService: ObservableObject {
     }
 
     private func sampleSystemBrightness(forceBoundaryOnKey: Bool) {
-        guard running, !screensAsleep, let level = readSystemBrightness() else { return }
+        guard running, !screensAsleep, brightnessMonitoringEnabled, let level = readSystemBrightness() else { return }
         let now = ProcessInfo.processInfo.systemUptime
         if let detected = brightnessDetector.observe(level: level, at: now, forceBoundaryOnKey: forceBoundaryOnKey) {
             brightnessChanged.send(detected)

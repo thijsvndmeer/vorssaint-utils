@@ -589,6 +589,10 @@ final class AgentLogCursor {
         self.provider = provider
         let parent = provider == .claude ? AgentLogCursor.parent(of: path) : nil
         self.parent = parent
+        adoptMetadata()
+    }
+
+    private func adoptMetadata() {
         if provider == .antigravity, let session = AgentAntigravityDatabase.conversationID(from: path) {
             state.session = session
             if let project = AgentAntigravityDatabase.projectName(for: session, near: path) {
@@ -643,6 +647,7 @@ final class AgentLogCursor {
         pending = Data()
         discarding = false
         state = AgentLogState()
+        adoptMetadata()
         fingerprinted = nil
         codexParentSearch = -1
     }

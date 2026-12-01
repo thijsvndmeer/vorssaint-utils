@@ -45,11 +45,17 @@ enum ScreenshotCapturePolicy {
     /// ever show activities.
     static func islandCaptureWindowIDs(islandWindowIDs: Set<CGWindowID>,
                                        mainWindowID: CGWindowID?,
+                                       mainAuxiliaryWindowIDs: Set<CGWindowID> = [],
                                        showsInCaptures: Bool,
                                        showsCaptureTool: Bool) -> Set<CGWindowID> {
         guard showsInCaptures else { return [] }
-        guard showsCaptureTool, let mainWindowID else { return islandWindowIDs }
-        return islandWindowIDs.subtracting([mainWindowID])
+        guard showsCaptureTool else { return islandWindowIDs }
+        var excludedToolWindows = mainAuxiliaryWindowIDs
+        if let mainWindowID {
+            excludedToolWindows.insert(mainWindowID)
+        }
+        guard !excludedToolWindows.isEmpty else { return islandWindowIDs }
+        return islandWindowIDs.subtracting(excludedToolWindows)
     }
 
     static func canPickWindow(_ windowID: CGWindowID,
